@@ -1,0 +1,40 @@
+{
+  "signals": [
+    {
+      "category": "NBA",
+      "source": "book-a",
+      "market_ref": "nba-1",
+      "probability_yes": 0.70,
+      "confidence": 0.90,
+      "weight": 2.0,
+      "timestamp": "2026-04-12T12:00:00Z"
+    },
+    {
+      "category": "NBA",
+      "source": "book-b",
+      "market_ref": "nba-1",
+      "probability_yes": 0.66,
+      "confidence": 0.80,
+      "weight": 1.5,
+      "timestamp": "2026-04-10T12:00:00Z"
+    },
+    {
+      "category": "Soccer",
+      "source": "book-a",
+      "market_ref": "soc-2",
+      "probability_yes": 0.33,
+      "confidence": 0.85,
+      "weight": 2.0,
+      "timestamp": "2026-04-12T18:00:00Z"
+    },
+    {
+      "category": "Elections",
+      "source": "poll-average",
+      "match_terms": ["pennsylvania"],
+      "probability_yes": 0.62,
+      "confidence": 0.75,
+      "weight": 2.5,
+      "timestamp": "2026-04-12T06:00:00Z"
+    }
+  ]
+}
