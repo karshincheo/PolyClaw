@@ -5,8 +5,9 @@ import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
-from .features import clamp
+from .features import clamp, resolve_now
 from .models import MarketSnapshot
 
 
@@ -37,7 +38,7 @@ class ExternalSignalEngine:
         self.signals = signals or []
 
     @classmethod
-    def from_file(cls, path: str | Path) -> "ExternalSignalEngine":
+    def from_file(cls, path: str | Path) -> ExternalSignalEngine:
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
         rows = payload.get("signals", payload)
         if not isinstance(rows, list):
@@ -64,7 +65,7 @@ class ExternalSignalEngine:
             )
         return cls(signals)
 
-    def assess(self, market: MarketSnapshot) -> ExternalAssessment:
+    def assess(self, market: MarketSnapshot, *, as_of: datetime | None = None) -> ExternalAssessment:
         candidates: list[tuple[ExternalSignal, float]] = []
         for s in self.signals:
             if s.category and s.category != market.category:
@@ -84,7 +85,7 @@ class ExternalSignalEngine:
         weighted_probs: list[tuple[float, float]] = []
         source_names: list[str] = []
         for signal, match_score in candidates:
-            recency_w = _recency_weight(signal.timestamp)
+            recency_w = _recency_weight(signal.timestamp, as_of)
             w = signal.weight * signal.confidence * recency_w * match_score
             weighted_probs.append((signal.probability_yes, w))
             source_names.append(signal.source)
@@ -150,18 +151,18 @@ def _parse_ts(value: object) -> datetime | None:
         return None
 
 
-def _recency_weight(ts: datetime | None) -> float:
+def _recency_weight(ts: datetime | None, as_of: datetime | None = None) -> float:
     if ts is None:
         return 0.75
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=timezone.utc)
-    age_h = (datetime.now(timezone.utc) - ts).total_seconds() / 3600.0
+    age_h = (resolve_now(as_of) - ts).total_seconds() / 3600.0
     if age_h <= 0:
         return 1.0
     return clamp(math.exp(-age_h / 72.0), 0.2, 1.0)
 
 
-def _as_float(value: object) -> float | None:
+def _as_float(value: Any) -> float | None:
     if value is None:
         return None
     try:

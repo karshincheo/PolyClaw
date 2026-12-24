@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from typing import Any
 
+from .models import RawMarket
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +36,7 @@ class ArbitrageOpportunity:
 
 
 def scan_for_arbitrage(
-    markets: list[dict],
+    markets: list[RawMarket],
     min_profit_cents: float = 0.005,
 ) -> list[ArbitrageOpportunity]:
     """Scan a list of market dicts for intra-market arbitrage.
@@ -88,7 +90,7 @@ def scan_for_arbitrage(
     return opportunities
 
 
-def _extract_asks(m: dict) -> tuple[float | None, float | None]:
+def _extract_asks(m: RawMarket) -> tuple[float | None, float | None]:
     """Extract best ask prices for YES and NO from market data."""
     import json as _json
 
@@ -113,7 +115,7 @@ def _extract_asks(m: dict) -> tuple[float | None, float | None]:
     return yes_ask, no_ask
 
 
-def _as_float(v) -> float | None:
+def _as_float(v: Any) -> float | None:
     if v is None:
         return None
     try:

@@ -30,7 +30,7 @@
       "timestamp": "2026-04-12T14:10:00Z"
     },
     {
-      "category": "Trump",
+      "category": "Mentions",
       "source": "polling-aggregate",
       "market_ref": "presidential-election-winner-2028",
       "match_terms": ["donald trump jr", "eric trump", "ivanka trump"],
