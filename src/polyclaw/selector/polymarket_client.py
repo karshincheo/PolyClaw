@@ -4,12 +4,18 @@ import json
 import re
 from dataclasses import asdict
 from datetime import datetime
+from http.client import HTTPException
+from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from .config import FrameworkConfig
-from .models import MarketSnapshot, OrderBookSnapshot
+from .models import MarketSnapshot, OrderBookSnapshot, RawMarket
+
+# What a failed public GET can raise: connection, DNS, timeout and HTTP status
+# errors (all OSError), a broken HTTP exchange, or a body that is not JSON.
+NETWORK_ERRORS: tuple[type[Exception], ...] = (OSError, HTTPException, ValueError)
 
 
 class PolymarketPublicClient:
@@ -38,10 +44,10 @@ class PolymarketPublicClient:
             "Accept": "application/json",
         }
 
-    def fetch_markets(self, *, limit: int = 500, closed: bool = False) -> list[dict]:
+    def fetch_markets(self, *, limit: int = 500, closed: bool = False) -> list[RawMarket]:
         # Gamma endpoints often cap per-page sizes; fetch with offsets.
         target = max(1, int(limit))
-        collected: list[dict] = []
+        collected: list[RawMarket] = []
         seen_ids: set[str] = set()
 
         query_templates = [
@@ -65,11 +71,11 @@ class PolymarketPublicClient:
 
         return collected
 
-    def _fetch_market_pages(self, base_params: dict, *, limit: int) -> list[dict]:
+    def _fetch_market_pages(self, base_params: RawMarket, *, limit: int) -> list[RawMarket]:
         target = max(1, int(limit))
         page_size = min(1000, target)
         offset = 0
-        rows_out: list[dict] = []
+        rows_out: list[RawMarket] = []
 
         while len(rows_out) < target:
             params = dict(base_params)
@@ -97,7 +103,7 @@ class PolymarketPublicClient:
         return rows_out
 
     @staticmethod
-    def _merge_rows(collected: list[dict], seen_ids: set[str], rows: list[dict], *, max_items: int) -> None:
+    def _merge_rows(collected: list[RawMarket], seen_ids: set[str], rows: list[RawMarket], *, max_items: int) -> None:
         for row in rows:
             market_id = str(row.get("id") or row.get("market_id") or row.get("conditionId") or "")
             if market_id and market_id in seen_ids:
@@ -108,21 +114,20 @@ class PolymarketPublicClient:
             if len(collected) >= max_items:
                 break
 
-    def fetch_order_book(self, token_id: str) -> dict:
+    def fetch_order_book(self, token_id: str) -> RawMarket:
         query = urlencode({"token_id": token_id})
         url = f"{self.config.clob_base_url}/book?{query}"
         payload = self._get_json(url, timeout=10)
         return payload if isinstance(payload, dict) else {}
 
-    def fetch_recent_trades(self, token_id: str, *, limit: int = 200) -> list[dict]:
+    def fetch_recent_trades(self, token_id: str, *, limit: int = 200) -> list[RawMarket]:
         query = urlencode({"token_id": token_id, "limit": limit})
         url = f"{self.config.clob_base_url}/trades?{query}"
         payload = self._get_json(url, timeout=10)
-        if isinstance(payload, dict) and "data" in payload:
-            return payload["data"]
-        return payload if isinstance(payload, list) else []
+        rows = payload["data"] if isinstance(payload, dict) and "data" in payload else payload
+        return rows if isinstance(rows, list) else []
 
-    def attach_event_slugs(self, rows: list[dict], *, closed: bool = False, scan_limit: int = 8000) -> list[dict]:
+    def attach_event_slugs(self, rows: list[RawMarket], *, closed: bool = False, scan_limit: int = 8000) -> list[RawMarket]:
         target_ids = {str(row.get("id")) for row in rows if row.get("id") is not None}
         if not target_ids:
             return rows
@@ -180,12 +185,12 @@ class PolymarketPublicClient:
 
         return lookup
 
-    def _get_json(self, url: str, *, timeout: int = 15) -> dict | list:
+    def _get_json(self, url: str, *, timeout: int = 15) -> Any:
         req = Request(url=url, headers=self._headers, method="GET")
         with urlopen(req, timeout=timeout) as resp:  # nosec - public GET endpoint
             return json.loads(resp.read().decode("utf-8"))
 
-    def normalize_market(self, raw: dict) -> MarketSnapshot:
+    def normalize_market(self, raw: RawMarket) -> MarketSnapshot:
         market_id = str(raw.get("id") or raw.get("market_id") or raw.get("conditionId"))
         question = str(raw.get("question") or raw.get("title") or raw.get("name") or "")
         category = self._normalize_category(str(raw.get("category") or ""), question, raw)
@@ -245,9 +250,9 @@ class PolymarketPublicClient:
             category=category,
             event_group=event_group,
             end_time=end_time,
-            volume_24h=self._as_float(raw.get("volume24hr") or raw.get("volume_24h") or 0.0),
-            volume_7d=self._as_float(raw.get("volume7d") or raw.get("volume_7d") or 0.0),
-            liquidity=self._as_float(raw.get("liquidity") or raw.get("liquidityClob") or 0.0),
+            volume_24h=self._as_float(raw.get("volume24hr") or raw.get("volume_24h") or 0.0) or 0.0,
+            volume_7d=self._as_float(raw.get("volume7d") or raw.get("volume_7d") or 0.0) or 0.0,
+            liquidity=self._as_float(raw.get("liquidity") or raw.get("liquidityClob") or 0.0) or 0.0,
             last_price_yes=last_price_yes,
             price_history_yes=self._extract_price_history(raw),
             tags=self._extract_tags(raw),
@@ -255,11 +260,11 @@ class PolymarketPublicClient:
             order_book=order_book,
         )
 
-    def normalize_markets(self, rows: list[dict]) -> list[MarketSnapshot]:
+    def normalize_markets(self, rows: list[RawMarket]) -> list[MarketSnapshot]:
         return [self.normalize_market(row) for row in rows]
 
     @staticmethod
-    def _normalize_orderbook(raw: dict) -> OrderBookSnapshot:
+    def _normalize_orderbook(raw: RawMarket) -> OrderBookSnapshot:
         if not isinstance(raw, dict):
             return OrderBookSnapshot()
         return OrderBookSnapshot(
@@ -267,12 +272,12 @@ class PolymarketPublicClient:
             ask_yes=PolymarketPublicClient._as_float(raw.get("ask_yes") or raw.get("bestAskYes") or raw.get("ask")),
             bid_no=PolymarketPublicClient._as_float(raw.get("bid_no") or raw.get("bestBidNo")),
             ask_no=PolymarketPublicClient._as_float(raw.get("ask_no") or raw.get("bestAskNo")),
-            depth_yes=PolymarketPublicClient._as_float(raw.get("depth_yes") or raw.get("depthYes") or 0.0),
-            depth_no=PolymarketPublicClient._as_float(raw.get("depth_no") or raw.get("depthNo") or 0.0),
+            depth_yes=PolymarketPublicClient._as_float(raw.get("depth_yes") or raw.get("depthYes") or 0.0) or 0.0,
+            depth_no=PolymarketPublicClient._as_float(raw.get("depth_no") or raw.get("depthNo") or 0.0) or 0.0,
         )
 
     @staticmethod
-    def _extract_price_history(raw: dict) -> list[float]:
+    def _extract_price_history(raw: RawMarket) -> list[float]:
         history = raw.get("priceHistoryYes") or raw.get("price_history_yes") or raw.get("prices_yes") or []
         if not isinstance(history, list):
             return []
@@ -287,7 +292,7 @@ class PolymarketPublicClient:
         return output
 
     @staticmethod
-    def _as_list(value: object) -> list:
+    def _as_list(value: object) -> list[Any]:
         if value is None:
             return []
         if isinstance(value, list):
@@ -304,7 +309,7 @@ class PolymarketPublicClient:
         return []
 
     @staticmethod
-    def _extract_tags(raw: dict) -> list[str]:
+    def _extract_tags(raw: RawMarket) -> list[str]:
         source = raw.get("tags") or raw.get("labels") or []
         if not isinstance(source, list):
             return []
@@ -330,7 +335,7 @@ class PolymarketPublicClient:
         return " ".join(words[:5]) or "unknown-event"
 
     @staticmethod
-    def _as_float(value: object) -> float | None:
+    def _as_float(value: Any) -> float | None:
         if value is None:
             return None
         try:
@@ -339,7 +344,7 @@ class PolymarketPublicClient:
             return None
 
     @staticmethod
-    def _normalize_category(category: str, question: str, raw: dict) -> str:
+    def _normalize_category(category: str, question: str, raw: RawMarket) -> str:
         norm = category.strip().lower()
         question_low = question.lower()
         slug_low = str(raw.get("slug") or "").lower()
@@ -409,7 +414,7 @@ class PolymarketPublicClient:
         }
         return any(tok in cricket_tokens for tok in tokens)
 
-    def debug_dump_market(self, raw: dict) -> dict:
+    def debug_dump_market(self, raw: RawMarket) -> RawMarket:
         snap = self.normalize_market(raw)
         payload = asdict(snap)
         payload["end_time"] = snap.end_time.isoformat() if snap.end_time else None

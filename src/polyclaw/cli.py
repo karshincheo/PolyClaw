@@ -166,8 +166,8 @@ def main():
         print()
 
     elif args.command == "paper-reset":
-        from polyclaw.trading.paper_trader import PaperTrader
         from polyclaw.config import settings
+        from polyclaw.trading.paper_trader import PaperTrader
 
         trader = PaperTrader(
             db_path=settings.paper_db_path,

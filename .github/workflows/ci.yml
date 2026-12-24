@@ -6,6 +6,26 @@ on:
   pull_request:
 
 jobs:
+  # Nothing is installed in this job. It proves the selector needs only the
+  # Python standard library, makes no network calls on file input, and
+  # reproduces the committed output byte for byte.
+  selector-zero-install:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run selector with sockets blocked and site-packages hidden
+        run: python -S scripts/no_network.py run_selector.py --input data/sample_markets.json
+      - name: Output matches the committed file
+        run: git diff --exit-code -- data/selection_output.json
+      - name: Explain report renders
+        run: python -S scripts/no_network.py run_selector.py --input data/sample_markets.json --explain
+
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -16,10 +36,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e . pytest ruff
+      - run: pip install -e . pytest ruff mypy
       - name: Lint
         run: ruff check .
-      - name: Zero-install selector smoke test
+      - name: Type check (selector, strict)
+        run: mypy
+      - name: Selector smoke test
         run: python run_selector.py --input data/sample_markets.json
-      - name: Tests
+      - name: Tests (network blocked by tests/conftest.py)
         run: pytest tests -q --strict-markers

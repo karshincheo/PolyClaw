@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
+
+# One market as returned by a Polymarket endpoint or read from a JSON file.
+RawMarket = dict[str, Any]
 
 
 @dataclass
@@ -72,6 +75,9 @@ class ScoredMarket:
     recommended_stake_usd: float = 0.0  # dollar amount (requires bankroll context)
     strategy_type: str = "directional"  # "directional", "premium_sell", "arbitrage"
     p_calibrated: float | None = None   # bias-adjusted market probability
+    # Additive breakdown of (p_model_yes - p_market_yes), in probability units.
+    # The values always sum to edge_yes; see MarketScorer for the terms.
+    edge_drivers: dict[str, float] = field(default_factory=dict)
 
     def as_output_dict(self) -> dict[str, Any]:
         payload = asdict(self)

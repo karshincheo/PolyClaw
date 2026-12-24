@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime
 
-from .config import FrameworkConfig
+from .config import FrameworkConfig, SelectionConstraints
+from .features import hours_until
 from .models import ScoredMarket
 
 EDGE_EPSILON = 1e-4
 
 
 class BetSelector:
-    def __init__(self, config: FrameworkConfig):
+    def __init__(self, config: FrameworkConfig, *, as_of: datetime | None = None):
         self.config = config
+        self.as_of = as_of
 
     def select(self, scored_markets: list[ScoredMarket]) -> dict[str, list[ScoredMarket]]:
         by_cat: dict[str, list[ScoredMarket]] = defaultdict(list)
@@ -25,7 +27,9 @@ class BetSelector:
 
     def _select_for_category(self, candidates: list[ScoredMarket]) -> list[ScoredMarket]:
         c = self.config.constraints
-        ranked = sorted(candidates, key=lambda m: m.score, reverse=True)
+        # Highest score first. Ties break on market id so the order never depends
+        # on the order of the input payload.
+        ranked = sorted(candidates, key=lambda m: (-m.score, m.market.market_id))
 
         selected: list[ScoredMarket] = []
         event_group_counts: dict[str, int] = defaultdict(int)
@@ -33,7 +37,7 @@ class BetSelector:
 
         # Tier 1: strict quality and diversification constraints.
         for candidate in ranked:
-            if not self._passes_strict(candidate, c):
+            if not self._passes_strict(candidate, c, self.as_of):
                 continue
             if self._violates_diversification(
                 candidate,
@@ -53,7 +57,7 @@ class BetSelector:
                 return selected
             if candidate.market.market_id in selected_ids:
                 continue
-            if not self._passes_relaxed(candidate, c):
+            if not self._passes_relaxed(candidate, c, self.as_of):
                 continue
             if self._violates_diversification(
                 candidate,
@@ -93,8 +97,8 @@ class BetSelector:
         event_group_counts[candidate.market.event_group.lower()] += 1
 
     @staticmethod
-    def _passes_strict(m: ScoredMarket, c) -> bool:
-        edge_threshold = max(EDGE_EPSILON, c.min_edge, _alpha_edge_floor(m, c))
+    def _passes_strict(m: ScoredMarket, c: SelectionConstraints, as_of: datetime | None = None) -> bool:
+        edge_threshold = max(EDGE_EPSILON, c.min_edge, _alpha_edge_floor(m, c, as_of))
         return (
             not _is_extreme_probability(m, c)
             and
@@ -107,8 +111,8 @@ class BetSelector:
         )
 
     @staticmethod
-    def _passes_relaxed(m: ScoredMarket, c) -> bool:
-        edge_threshold = max(EDGE_EPSILON, c.relaxed_min_edge, _alpha_edge_floor(m, c))
+    def _passes_relaxed(m: ScoredMarket, c: SelectionConstraints, as_of: datetime | None = None) -> bool:
+        edge_threshold = max(EDGE_EPSILON, c.relaxed_min_edge, _alpha_edge_floor(m, c, as_of))
         return (
             not _is_extreme_probability(m, c)
             and
@@ -121,7 +125,7 @@ class BetSelector:
         )
 
     @staticmethod
-    def _passes_coverage(m: ScoredMarket, c) -> bool:
+    def _passes_coverage(m: ScoredMarket, c: SelectionConstraints) -> bool:
         return (
             not _is_extreme_probability(m, c)
             and m.features.spread_bps <= c.coverage_max_spread_bps
@@ -160,15 +164,10 @@ def _jaccard_similarity(a: set[str], b: set[str]) -> float:
     return len(a & b) / max(1, len(a | b))
 
 
-def _alpha_edge_floor(m: ScoredMarket, c) -> float:
-    end_time = m.market.end_time
-    if end_time is None:
+def _alpha_edge_floor(m: ScoredMarket, c: SelectionConstraints, as_of: datetime | None = None) -> float:
+    hours = hours_until(m.market.end_time, as_of)
+    if hours is None:
         return c.very_long_min_edge
-
-    if end_time.tzinfo is None:
-        end_time = end_time.replace(tzinfo=timezone.utc)
-    hours = (end_time - datetime.now(timezone.utc)).total_seconds() / 3600.0
-
     if hours <= c.quick_horizon_hours:
         return c.quick_min_edge
     if hours <= c.medium_horizon_hours:
@@ -178,5 +177,5 @@ def _alpha_edge_floor(m: ScoredMarket, c) -> float:
     return c.very_long_min_edge
 
 
-def _is_extreme_probability(m: ScoredMarket, c) -> bool:
+def _is_extreme_probability(m: ScoredMarket, c: SelectionConstraints) -> bool:
     return m.p_market_yes < c.min_market_prob_yes or m.p_market_yes > c.max_market_prob_yes

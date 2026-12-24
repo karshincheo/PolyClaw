@@ -20,6 +20,8 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "pytest-httpx>=0.30",
+    "ruff>=0.6",
+    "mypy>=1.10",
 ]
 
 [project.scripts]
@@ -31,3 +33,22 @@ where = ["src"]
 [tool.ruff]
 line-length = 120
 target-version = "py310"
+
+[tool.ruff.lint]
+# Explicit rule set, so results do not change when ruff changes its defaults.
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+# The stricter rules apply to the selector, scripts and tests. The platform
+# code keeps the baseline (pyflakes, pycodestyle errors, import order) for now.
+"src/polyclaw/{backtest,clients,ingestion,models,storage,trading,web}/**" = ["UP", "B", "SIM", "RUF"]
+"src/polyclaw/{cli,config}.py" = ["UP", "B", "SIM", "RUF"]
+"api/**" = ["UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+files = ["src/polyclaw/selector", "run_selector.py", "scripts"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

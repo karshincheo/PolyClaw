@@ -1,23 +1,24 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime
 
 from .config import FrameworkConfig
 from .external_signals import ExternalAssessment, ExternalSignalEngine
 from .features import build_feature_vector, clamp
-from .models import MarketSnapshot, ScoredMarket
+from .models import FeatureVector, MarketSnapshot, ScoredMarket
 
 
 def calibrate_market_probability(p_market: float) -> float:
-    """Adjust raw market price for favorite-longshot bias.
+    """Adjust a raw market price for favorite-longshot bias.
 
-    Empirical data from 59,000 resolved Polymarket markets shows:
-    - Contracts at 40-50% implied resolve YES only ~22% of the time
-    - Longshots at 5-10% resolve YES only ~2-3%
-    - Favorites at 90-95% resolve YES ~97%
+    Prediction markets are often reported to overprice longshots and underprice
+    favorites. This applies a logistic curve in logit space that pulls prices
+    below 50% down and pushes prices above 50% up.
 
-    Uses a logistic calibration curve fitted to this empirical data.
-    Effect: pulls longshots down, pushes favorites up.
+    The steepness ``k`` is a hand-set assumption. It is not fitted to resolved
+    market data in this repository, so treat the output as a stylised prior and
+    not as a measured calibration.
     """
     if p_market <= 0.001 or p_market >= 0.999:
         return p_market
@@ -30,20 +31,27 @@ def calibrate_market_probability(p_market: float) -> float:
 
 
 class MarketScorer:
-    def __init__(self, config: FrameworkConfig, external_engine: ExternalSignalEngine | None = None):
+    def __init__(
+        self,
+        config: FrameworkConfig,
+        external_engine: ExternalSignalEngine | None = None,
+        *,
+        as_of: datetime | None = None,
+    ):
         self.config = config
         self.external_engine = external_engine
+        self.as_of = as_of
 
     def score(self, market: MarketSnapshot) -> ScoredMarket:
-        f = build_feature_vector(market)
+        f = build_feature_vector(market, as_of=self.as_of)
         p_market = f.market_probability_yes
 
         external = (
-            self.external_engine.assess(market)
+            self.external_engine.assess(market, as_of=self.as_of)
             if self.external_engine is not None
             else ExternalAssessment(has_signal=False, probability_yes=None, confidence=0.0)
         )
-        p_model = self._fair_probability(market, f, p_market=p_market, external=external)
+        p_model, edge_drivers = self._fair_probability(market, f, p_market=p_market, external=external)
         confidence = self._confidence(market, f, external=external)
 
         ask_yes = market.order_book.ask_yes if market.order_book.ask_yes is not None else p_market
@@ -126,6 +134,7 @@ class MarketScorer:
             recommended_stake_usd=stake_usd,
             strategy_type=strategy_type,
             p_calibrated=p_calibrated,
+            edge_drivers=edge_drivers,
         )
 
     def _kelly_sizing(
@@ -172,11 +181,18 @@ class MarketScorer:
     def _fair_probability(
         self,
         market: MarketSnapshot,
-        f,
+        f: FeatureVector,
         *,
         p_market: float,
         external: ExternalAssessment,
-    ) -> float:
+    ) -> tuple[float, dict[str, float]]:
+        """Return the model probability and an additive breakdown of its edge.
+
+        The breakdown maps a driver name to its contribution to
+        ``p_model - p_market`` in probability units. Any gap left by clamps and
+        longshot caps is reported as ``guardrail`` so the terms always sum to
+        the edge.
+        """
         if external.has_signal and external.probability_yes is not None:
             # External signal is primary fair-value anchor.
             p_ext = external.probability_yes
@@ -194,23 +210,28 @@ class MarketScorer:
             # Hard longshot cap: external can move low base-rates only modestly.
             if p_market < 0.02:
                 p_model = min(p_model, p_market + 0.02)
-            return p_model
+            drivers = {
+                "external_signal": (p_ext - p_market) * blend,
+                "microstructure_tilt": micro_tilt * external.confidence * blend,
+            }
+            return p_model, _close_drivers(drivers, p_model - p_market)
 
         return self._heuristic_probability(market, f)
 
-    def _heuristic_probability(self, market: MarketSnapshot, f) -> float:
+    def _heuristic_probability(self, market: MarketSnapshot, f: FeatureVector) -> tuple[float, dict[str, float]]:
         # Fallback when external signals are unavailable.
         p = f.market_probability_yes
-        micro_adj = (
-            0.16 * f.momentum_7d
-            + 0.10 * f.momentum_1d
-            + 0.09 * f.order_imbalance
-            + 0.07 * clamp(f.volume_acceleration, -1.0, 1.0)
-            - 0.06 * f.volatility
-            + 0.04 * f.time_decay
-        )
-
+        micro_terms = {
+            "momentum_7d": 0.16 * f.momentum_7d,
+            "momentum_1d": 0.10 * f.momentum_1d,
+            "order_imbalance": 0.09 * f.order_imbalance,
+            "volume_acceleration": 0.07 * clamp(f.volume_acceleration, -1.0, 1.0),
+            "volatility": -0.06 * f.volatility,
+            "time_to_resolution": 0.04 * f.time_decay,
+        }
+        micro_adj = sum(micro_terms.values())
         category_adj = self._category_adjustment(market, f)
+        drivers = {**micro_terms, "category_rule": category_adj}
 
         # Longshot guardrails: avoid unrealistic upward jumps on tiny base rates.
         if p < 0.02:
@@ -218,9 +239,9 @@ class MarketScorer:
             category_adj = min(0.0, category_adj)
 
         p_model = clamp(p + micro_adj + category_adj, 0.001, 0.999)
-        return p_model
+        return p_model, _close_drivers(drivers, p_model - p)
 
-    def _confidence(self, market: MarketSnapshot, f, *, external: ExternalAssessment) -> float:
+    def _confidence(self, market: MarketSnapshot, f: FeatureVector, *, external: ExternalAssessment) -> float:
         data_quality = 0.0
         data_quality += 0.20 if market.last_price_yes is not None else 0.0
         data_quality += 0.20 if market.order_book.bid_yes is not None else 0.0
@@ -238,7 +259,7 @@ class MarketScorer:
             confidence = 0.60 * confidence + 0.40 * external.confidence
         return clamp(confidence, 0.0, 1.0)
 
-    def _category_adjustment(self, market: MarketSnapshot, f) -> float:
+    def _category_adjustment(self, market: MarketSnapshot, f: FeatureVector) -> float:
         q = market.question.lower()
         tags = {t.lower() for t in market.tags}
 
@@ -280,7 +301,7 @@ class MarketScorer:
     @staticmethod
     def _rationale_tags(
         market: MarketSnapshot,
-        f,
+        f: FeatureVector,
         selected_edge: float,
         confidence: float,
         ev: float,
@@ -297,3 +318,16 @@ class MarketScorer:
         if ev > 0.02:
             tags.append("positive-ev")
         return tags
+
+
+# Gaps below this size are float rounding, not a real clamp or cap.
+_DRIVER_TOLERANCE = 1e-9
+
+
+def _close_drivers(drivers: dict[str, float], edge: float) -> dict[str, float]:
+    """Drop zero terms and add a ``guardrail`` term so the drivers sum to ``edge``."""
+    out = {name: value for name, value in drivers.items() if abs(value) > _DRIVER_TOLERANCE}
+    residual = edge - sum(out.values())
+    if abs(residual) > _DRIVER_TOLERANCE:
+        out["guardrail"] = residual
+    return out

@@ -16,7 +16,29 @@ def safe_div(num: float, den: float, default: float = 0.0) -> float:
     return num / den
 
 
-def build_feature_vector(market: MarketSnapshot) -> FeatureVector:
+def resolve_now(as_of: datetime | None = None) -> datetime:
+    """Return the evaluation time as an aware UTC datetime.
+
+    Every time-dependent calculation in the selector goes through this one
+    function. Passing ``as_of`` pins the clock, which makes a run reproducible.
+    """
+    if as_of is None:
+        return datetime.now(timezone.utc)
+    if as_of.tzinfo is None:
+        return as_of.replace(tzinfo=timezone.utc)
+    return as_of.astimezone(timezone.utc)
+
+
+def hours_until(end_time: datetime | None, as_of: datetime | None = None) -> float | None:
+    """Hours from the evaluation time to ``end_time`` (negative once it has passed)."""
+    if end_time is None:
+        return None
+    if end_time.tzinfo is None:
+        end_time = end_time.replace(tzinfo=timezone.utc)
+    return (end_time - resolve_now(as_of)).total_seconds() / 3600.0
+
+
+def build_feature_vector(market: MarketSnapshot, *, as_of: datetime | None = None) -> FeatureVector:
     book = market.order_book
     price_yes = infer_market_probability_yes(market)
 
@@ -48,7 +70,7 @@ def build_feature_vector(market: MarketSnapshot) -> FeatureVector:
         volume_acceleration = 0.0
 
     volatility = _price_volatility(p_hist)
-    time_decay = _time_decay(market.end_time)
+    time_decay = _time_decay(market.end_time, as_of)
 
     spread_penalty = clamp(spread_bps / 900.0, 0.0, 1.0)
     execution_score = clamp(liquidity_score * (1.0 - 0.6 * spread_penalty), 0.0, 1.0)
@@ -106,13 +128,10 @@ def _price_volatility(history: list[float]) -> float:
     return clamp(math.sqrt(var), 0.0, 1.0)
 
 
-def _time_decay(end_time: datetime | None) -> float:
-    if end_time is None:
+def _time_decay(end_time: datetime | None, as_of: datetime | None = None) -> float:
+    hours = hours_until(end_time, as_of)
+    if hours is None:
         return 0.5
-    now = datetime.now(timezone.utc)
-    if end_time.tzinfo is None:
-        end_time = end_time.replace(tzinfo=timezone.utc)
-    hours = (end_time - now).total_seconds() / 3600.0
     if hours <= 0:
         return 0.0
     # Higher value when resolution is near (but not immediate)
