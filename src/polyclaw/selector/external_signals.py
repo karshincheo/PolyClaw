@@ -9,6 +9,7 @@ from typing import Any
 
 from .features import clamp, resolve_now
 from .models import MarketSnapshot
+from .text import has_term
 
 
 @dataclass
@@ -117,19 +118,21 @@ class ExternalSignalEngine:
 
     @staticmethod
     def _match_score(signal: ExternalSignal, market: MarketSnapshot) -> float:
-        text = f"{market.question} {market.event_group} {market.metadata.get('slug', '')}".lower()
+        # Refs and terms match as whole words or phrases, so "porto" does not
+        # match "portofino". Matching ignores case.
+        text = f"{market.question} {market.event_group} {market.metadata.get('slug', '')}"
         score = 0.0
 
         if signal.market_ref:
             market_ref = signal.market_ref.lower()
             if market_ref == market.market_id.lower():
                 score += 1.2
-            elif market_ref in text:
+            elif has_term(text, market_ref):
                 score += 1.0
 
         if signal.match_terms:
             for term in signal.match_terms:
-                if term and term in text:
+                if has_term(text, term):
                     score += 0.4
 
         if score == 0.0 and not signal.market_ref and not signal.match_terms:

@@ -7,6 +7,7 @@ from .config import FrameworkConfig
 from .external_signals import ExternalAssessment, ExternalSignalEngine
 from .features import build_feature_vector, clamp
 from .models import FeatureVector, MarketSnapshot, ScoredMarket
+from .text import has_any_term, has_term
 
 
 def calibrate_market_probability(p_market: float) -> float:
@@ -260,31 +261,36 @@ class MarketScorer:
         return clamp(confidence, 0.0, 1.0)
 
     def _category_adjustment(self, market: MarketSnapshot, f: FeatureVector) -> float:
-        q = market.question.lower()
+        # Every keyword below is matched as a whole word or whole phrase, never
+        # as a substring. Inflected forms are listed one by one.
+        q = market.question
         tags = {t.lower() for t in market.tags}
 
         if market.category == "NBA":
-            injury_like = any(k in q for k in ("injury", "questionable", "out"))
-            playoff_like = any(k in q for k in ("playoff", "finals", "series"))
+            injury_like = has_any_term(q, ("injury", "questionable", "out"))
+            playoff_like = has_any_term(q, ("playoff", "playoffs", "finals", "series"))
             return (0.025 if playoff_like else 0.0) - (0.020 if injury_like else 0.0)
 
         if market.category == "Soccer":
-            derby_like = any(k in q for k in ("derby", "champions league", "uefa"))
-            low_total_like = any(k in q for k in ("under 2.5", "clean sheet"))
+            derby_like = has_any_term(q, ("derby", "champions league", "uefa"))
+            low_total_like = has_any_term(q, ("under 2.5", "clean sheet"))
             return (0.020 if derby_like else 0.0) + (0.010 if low_total_like and f.volatility < 0.08 else 0.0)
 
         if market.category == "Cricket":
-            toss_like = any(k in q for k in ("toss", "powerplay"))
-            ipl_like = "ipl" in q or "ipl" in tags
+            toss_like = has_any_term(q, ("toss", "powerplay"))
+            ipl_like = has_term(q, "ipl") or "ipl" in tags
             return (0.015 if ipl_like else 0.0) - (0.020 if toss_like else 0.0)
 
         if market.category == "Mentions":
-            legal_headline_like = any(k in q for k in ("indict", "verdict", "court"))
-            return (0.020 if "poll" in q else 0.0) - (0.020 if legal_headline_like else 0.0)
+            legal_headline_like = has_any_term(
+                q, ("indict", "indicted", "indictment", "verdict", "verdicts", "court", "courts")
+            )
+            poll_like = has_any_term(q, ("poll", "polls", "polling"))
+            return (0.020 if poll_like else 0.0) - (0.020 if legal_headline_like else 0.0)
 
         if market.category == "Elections":
-            swing_state_like = any(k in q for k in ("pennsylvania", "michigan", "wisconsin", "arizona", "georgia"))
-            turnout_like = any(k in q for k in ("turnout", "mail-in", "early voting"))
+            swing_state_like = has_any_term(q, ("pennsylvania", "michigan", "wisconsin", "arizona", "georgia"))
+            turnout_like = has_any_term(q, ("turnout", "mail-in", "early voting"))
             return (0.025 if swing_state_like else 0.0) + (0.010 if turnout_like else 0.0)
 
         return 0.0
