@@ -361,7 +361,6 @@ No test can reach the network: an autouse fixture in `tests/conftest.py` makes s
 
 - The heuristic weights and the favorite-longshot calibration curve are hand-set. Neither is fitted to resolved markets.
 - The model still leans YES. Volume pickup and nearness to a known end date are not directional facts, but both carry a positive weight, so they can only move the model toward YES. On the sample, 24 of 25 picks are YES, and volume pickup is the largest driver of most of them.
-- The ranking score rewards a rising YES price whichever side is picked, so a NO pick backed by a falling price ranks lower than it should.
 - Missing inputs are stored as zero. Missing 24 hour volume next to a known 7 day volume reads as a collapse in volume (up to 7 points toward NO). Depth on one side only reads as a fully one-sided book (9 points toward that side). A market with no price at all is scored at 50%.
 - When the model has no view, the edge is zero and both sides have the same expected value. The pick is then labelled YES, unless float rounding breaks the tie. Such a pick can only enter through the coverage fill pass.
 - A market with no end date must clear the strictest edge floor (3.5 points), the same as a market more than 45 days out. This is cautious, not directional.

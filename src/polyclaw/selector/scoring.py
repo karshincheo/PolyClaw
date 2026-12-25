@@ -82,12 +82,17 @@ class MarketScorer:
         weights = self.config.base_weights
         cat_multiplier = self.config.category_weight_multipliers.get(market.category, 1.0)
 
+        # Price trend as seen from the picked side. A falling YES price is a
+        # rising NO price, so it supports a NO pick as much as a rising YES
+        # price supports a YES pick.
+        side_momentum = f.momentum_7d if selected_side == "YES" else -f.momentum_7d
+
         score = cat_multiplier * (
             weights.edge * clamp(selected_edge + 0.5, 0.0, 1.0)
             + weights.confidence * confidence
             + weights.liquidity * f.liquidity_score
             + weights.execution * f.execution_score
-            + weights.momentum * clamp(0.5 + 0.5 * f.momentum_7d, 0.0, 1.0)
+            + weights.momentum * clamp(0.5 + 0.5 * side_momentum, 0.0, 1.0)
         )
 
         rationale = self._rationale_tags(market, f, selected_edge, confidence, expected_value)
