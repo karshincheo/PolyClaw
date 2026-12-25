@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/karshincheo/PolyClaw/actions/workflows/ci.yml/badge.svg)](https://github.com/karshincheo/PolyClaw/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Quant bet-selection engine for Polymarket.** It normalizes market data, builds microstructure features, blends external signals (odds, polls, forecasts) into a fair probability, and picks the highest scoring bets under risk and diversification rules. Every pick comes with a breakdown of where its edge comes from.
+**A rule-based bet selector for Polymarket, with hand-set weights.** It normalizes market data, builds features from prices, volume and the order book, and turns them into a model probability. It can blend in external signals (odds, polls, forecasts). It then picks the highest scoring bets under risk and diversification rules. Every pick comes with a breakdown of where its edge comes from. The model has not been validated on resolved markets.
 
 Covers five market categories: NBA, soccer, cricket, political mentions, and elections.
 
@@ -109,7 +109,7 @@ flowchart LR
 1. Normalize Polymarket public-market JSON payloads into one schema.
 2. Drop markets that are closed, archived or inactive, and markets whose end date has passed on the run clock.
 3. Build features: spread, liquidity, order book imbalance, price trend, volume change, volatility, time to resolution.
-4. Estimate a fair probability (`p_model`). With a matching external signal, blend it with the market price by signal confidence. Without one, apply the heuristic adjustments to the market price.
+4. Estimate a model probability (`p_model`). With a matching external signal, blend it with the market price by signal confidence. Without one, apply the heuristic adjustments to the market price. Keyword rules and signal match terms match whole words only, so "out" does not match "about" or "blowout".
 5. Compute edge and expected value for the YES and NO sides, and a fractional Kelly stake.
 6. Apply quality and diversification rules in three passes: strict, relaxed, then coverage fill.
 7. Return up to 5 picks per category.
@@ -175,7 +175,8 @@ Two subsystems share this repo.
 - `polymarket_client.py`: public-API assumptions and the normalization layer.
 - `features.py`: feature engineering and the single clock (`resolve_now`).
 - `external_signals.py`: external signal ingestion and the consensus probability engine.
-- `scoring.py`: fair probability, EV, confidence, Kelly sizing, edge drivers.
+- `scoring.py`: model probability, EV, confidence, Kelly sizing, edge drivers.
+- `text.py`: whole-word keyword matching, used by every keyword rule.
 - `selection.py`: constrained top-N selector.
 - `explain.py`: the readable report behind `--explain`.
 - `pipeline.py`: end-to-end orchestration.
@@ -361,8 +362,10 @@ No test can reach the network: an autouse fixture in `tests/conftest.py` makes s
 
 - The heuristic weights and the favorite-longshot calibration curve are hand-set. Neither is fitted to resolved markets.
 - The model still leans YES. Volume pickup and nearness to a known end date are not directional facts, but both carry a positive weight, so they can only move the model toward YES. On the sample, 24 of 25 picks are YES, and volume pickup is the largest driver of most of them.
+- The category keyword rules are fixed pushes of 1 to 2.5 points from one word in the question, for example "poll", "derby" or "playoff". The sizes and directions are hand-set. A whole-word match still cannot read meaning: "out" matches "ruled out" and also "sold out".
 - Missing inputs are stored as zero. Missing 24 hour volume next to a known 7 day volume reads as a collapse in volume (up to 7 points toward NO). Depth on one side only reads as a fully one-sided book (9 points toward that side). A market with no price at all is scored at 50%.
 - When the model has no view, the edge is zero and both sides have the same expected value. The pick is then labelled YES, unless float rounding breaks the tie. Such a pick can only enter through the coverage fill pass.
+- `p_calibrated` is emitted for inspection. It is not used in the model probability, edge, expected value, ranking score or stake. Its only effect is a label: a market priced under 10% whose calibrated value is under 3% gets `strategy_type: premium_sell` and a `premium-sell` tag.
 - A market with no end date must clear the strictest edge floor (3.5 points), the same as a market more than 45 days out. This is cautious, not directional.
 - The coverage fill pass can add picks that failed the edge rules so that each category has 5. The report and the `coverage-fill` tag mark them. A coverage fill can have a negative expected value.
 - The end date check trusts the listed end date. A market that still trades after that date, for example a game in play or a delayed event, is skipped.
