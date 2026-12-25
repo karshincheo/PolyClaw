@@ -73,8 +73,8 @@ def format_report(
         "PolyClaw selector report",
         f"Source: {source}",
         (
-            f"Markets: {counts.get('input', 0)} read, {counts.get('eligible', 0)} eligible, "
-            f"{counts.get('selected', 0)} selected"
+            f"Markets: {counts.get('input', 0)} read, {counts.get('expired', 0)} past end date, "
+            f"{counts.get('eligible', 0)} eligible, {counts.get('selected', 0)} selected"
         ),
         f"Network calls: {network}",
         "",

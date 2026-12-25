@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 
 from .config import FrameworkConfig
 from .models import MarketSnapshot, OrderBookSnapshot, RawMarket
+from .text import has_any_term, has_term
 
 # What a failed public GET can raise: connection, DNS, timeout and HTTP status
 # errors (all OSError), a broken HTTP exchange, or a body that is not JSON.
@@ -346,19 +347,20 @@ class PolymarketPublicClient:
     @staticmethod
     def _normalize_category(category: str, question: str, raw: RawMarket) -> str:
         norm = category.strip().lower()
-        question_low = question.lower()
         slug_low = str(raw.get("slug") or "").lower()
-        combined = f"{question_low} {slug_low}"
+        combined = f"{question.lower()} {slug_low}"
 
-        if norm in {"nba", "basketball"} or "nba" in question_low:
+        # Question keywords match as whole words, so "trumpet" is not a Trump
+        # market and "selection" is not an election market.
+        if norm in {"nba", "basketball"} or has_term(question, "nba"):
             return "NBA"
         if norm in {"cricket"} or PolymarketPublicClient._is_cricket_market(combined):
             return "Cricket"
-        if norm in {"soccer", "football"} or "premier league" in question_low or "uefa" in question_low:
+        if norm in {"soccer", "football"} or has_any_term(question, ("premier league", "uefa")):
             return "Soccer"
-        if norm in {"trump", "donald trump"} or "trump" in question_low:
+        if norm in {"trump", "donald trump"} or has_term(question, "trump"):
             return "Mentions"
-        if norm in {"elections", "election", "politics"} or "election" in question_low:
+        if norm in {"elections", "election", "politics"} or has_any_term(question, ("election", "elections")):
             return "Elections"
 
         tags = [str(t).lower() for t in (raw.get("tags") or [])]

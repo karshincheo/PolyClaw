@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/karshincheo/PolyClaw/actions/workflows/ci.yml/badge.svg)](https://github.com/karshincheo/PolyClaw/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Quant bet-selection engine for Polymarket.** It normalizes market data, builds microstructure features, blends external signals (odds, polls, forecasts) into a fair probability, and picks the highest scoring bets under risk and diversification rules. Every pick comes with a breakdown of where its edge comes from.
+**A rule-based bet selector for Polymarket, with hand-set weights.** It normalizes market data, builds features from prices, volume and the order book, and turns them into a model probability. It can blend in external signals (odds, polls, forecasts). It then picks the highest scoring bets under risk and diversification rules. Every pick comes with a breakdown of where its edge comes from. The model has not been validated on resolved markets.
 
 Covers five market categories: NBA, soccer, cricket, political mentions, and elections.
 
@@ -60,7 +60,7 @@ First lines of the real output:
 ```text
 PolyClaw selector report
 Source: data/sample_markets.json
-Markets: 30 read, 30 eligible, 25 selected
+Markets: 30 read, 0 past end date, 30 eligible, 25 selected
 Network calls: none
 
 How to read this
@@ -75,21 +75,21 @@ validated against resolved markets. Nothing here is a trade or a profit claim.
 
 == NBA (5 picks) ==
  1. YES Will Knicks win Game 1 vs 76ers playoff series?
-    market 48.0%  model 58.2%  edge +10.2 pts  EV +0.092 per $1 share  confidence 0.92
-    edge drivers (pts): volume pickup +4.3, category keyword rule +2.5, time to resolution +2.0, price trend +1.1, order book imbalance +0.4, volatility penalty -0.2, latest price move +0.1
+    market 48.0%  model 56.2%  edge +8.2 pts  EV +0.072 per $1 share  confidence 0.92
+    edge drivers (pts): volume pickup +4.3, category keyword rule +2.5, price trend +1.1, order book imbalance +0.4, volatility penalty -0.2, latest price move +0.1
     tier: strict, passed every edge, liquidity and spread rule
  2. YES Will Celtics beat Heat on April 14?
-    market 61.0%  model 68.9%  edge +7.9 pts  EV +0.069 per $1 share  confidence 0.92
-    edge drivers (pts): volume pickup +3.5, time to resolution +2.0, price trend +1.4, order book imbalance +1.1, volatility penalty -0.2, latest price move +0.1
+    market 61.0%  model 66.9%  edge +5.9 pts  EV +0.049 per $1 share  confidence 0.92
+    edge drivers (pts): volume pickup +3.5, price trend +1.4, order book imbalance +1.1, volatility penalty -0.2, latest price move +0.1
     tier: strict, passed every edge, liquidity and spread rule
 ```
 
-The drivers of a pick always add up to its edge, and a test enforces that. The report also says which selection pass let a pick in. One sample pick only made it as a filler, and the report says so:
+The drivers of a pick always add up to its edge, and a test enforces that. The report also says which selection pass let a pick in. Five of the 25 sample picks only made it as fillers, and the report says so. This one has a negative expected value:
 
 ```text
- 5. YES Will a federal court hearing mention Trump immunity this month?
-    market 47.0%  model 48.2%  edge +1.2 pts  EV +0.002 per $1 share  confidence 0.90
-    edge drivers (pts): volume pickup +2.6, category keyword rule -2.0, time to resolution +2.0, price trend -1.3, volatility penalty -0.2, order book imbalance +0.2, latest price move -0.1
+ 5. NO  Will a federal court hearing mention Trump immunity this month?
+    market 53.0%  model 53.8%  edge +0.8 pts  EV -0.002 per $1 share  confidence 0.90
+    edge drivers (pts): volume pickup -2.6, category keyword rule +2.0, price trend +1.3, volatility penalty +0.2, order book imbalance -0.2, latest price move +0.1
     tier: coverage fill, did not pass the edge and quality rules
 ```
 
@@ -107,11 +107,12 @@ flowchart LR
 ```
 
 1. Normalize Polymarket public-market JSON payloads into one schema.
-2. Build features: spread, liquidity, order book imbalance, price trend, volume change, volatility, time to resolution.
-3. Estimate a fair probability (`p_model`). With a matching external signal, blend it with the market price by signal confidence. Without one, apply the heuristic adjustments to the market price.
-4. Compute edge and expected value for the YES and NO sides, and a fractional Kelly stake.
-5. Apply quality and diversification rules in three passes: strict, relaxed, then coverage fill.
-6. Return up to 5 picks per category.
+2. Drop markets that are closed, archived or inactive, and markets whose end date has passed on the run clock.
+3. Build features: spread, liquidity, order book imbalance, price trend, volume change, volatility, time to resolution.
+4. Estimate a model probability (`p_model`). With a matching external signal, blend it with the market price by signal confidence. Without one, apply the heuristic adjustments to the market price. Keyword rules and signal match terms match whole words only, so "out" does not match "about" or "blowout".
+5. Compute edge and expected value for the YES and NO sides, and a fractional Kelly stake.
+6. Apply quality and diversification rules in three passes: strict, relaxed, then coverage fill.
+7. Return up to 5 picks per category.
 
 In the dashboard, each pick can also get LLM commentary (OpenAI chat completions). Without an `OPENAI_API_KEY` the commentary is skipped.
 
@@ -133,7 +134,7 @@ If `--live` cannot fetch markets at all, the command prints a one line error and
 
 ## Reproducible runs
 
-Scores depend on the clock in two places: time to resolution and the age of external signals. `--as-of` pins the clock:
+A run depends on the clock in three places: time to resolution, the age of external signals, and the end date check. `--as-of` pins the clock:
 
 ```bash
 python3 run_selector.py --input data/sample_markets.json \
@@ -141,7 +142,27 @@ python3 run_selector.py --input data/sample_markets.json \
   --as-of 2026-04-13T00:00:00Z --output /tmp/picks.json
 ```
 
-Same input and same `--as-of` give the same bytes. Picks are ordered by score, and ties break on market id, so the order of the input file does not matter. Two golden files pin this in the tests: `data/selection_output.json` and `tests/golden/sample_with_signals.json`. The bundled sample markets have no end dates, so the default sample run does not depend on the clock.
+Same input and same `--as-of` give the same bytes. Picks are ordered by score, and ties break on market id, so the order of the input file does not matter. Three golden files pin this in the tests: `data/selection_output.json`, `tests/golden/sample_with_signals.json` and `tests/golden/timed_markets.json`.
+
+### End dates
+
+A market whose end date is at or before the run clock is dropped before scoring. The API's open and active flags do not override this. A live run uses the current time, and `--as-of` moves the cutoff. The number of dropped markets is in the summary line, in the `--explain` report and in `SelectionPipeline.last_run_counts["expired"]`.
+
+`tests/fixtures/timed_markets.json` has 12 markets. Four of them ended before the pinned clock, and one of those ended 6,700 hours earlier:
+
+```bash
+python3 run_selector.py --input tests/fixtures/timed_markets.json \
+  --as-of 2026-04-13T00:00:00Z --output /tmp/picks.json
+```
+
+```text
+Selected 8 picks (NBA: 4, Soccer: 4, Cricket: 0, Mentions: 0, Elections: 0) -> /tmp/picks.json
+Skipped 4 markets whose end date has passed.
+```
+
+A market with no end date is kept, and it gets no time term at all. An unknown end date is not evidence for YES or for NO.
+
+The bundled sample markets have no end dates on purpose. With end dates, the default sample run would lose markets as real time passes, and the committed output would stop matching. Without them, the sample gives the same bytes at any clock, with or without `--as-of`. A test runs the sample at three clocks a century apart to keep this true.
 
 ## Structure
 
@@ -154,7 +175,8 @@ Two subsystems share this repo.
 - `polymarket_client.py`: public-API assumptions and the normalization layer.
 - `features.py`: feature engineering and the single clock (`resolve_now`).
 - `external_signals.py`: external signal ingestion and the consensus probability engine.
-- `scoring.py`: fair probability, EV, confidence, Kelly sizing, edge drivers.
+- `scoring.py`: model probability, EV, confidence, Kelly sizing, edge drivers.
+- `text.py`: whole-word keyword matching, used by every keyword rule.
 - `selection.py`: constrained top-N selector.
 - `explain.py`: the readable report behind `--explain`.
 - `pipeline.py`: end-to-end orchestration.
@@ -194,7 +216,7 @@ This prints the picks as JSON and writes them to `data/selection_output.json` (c
 | --- | --- |
 | `--explain` | Print the readable report instead of JSON |
 | `--pretty` | Print the output JSON to stdout |
-| `--as-of ISO_TIME` | Pin the clock for a reproducible run |
+| `--as-of ISO_TIME` | Pin the clock for a reproducible run. Markets that ended by then are skipped |
 | `--external-signals FILE` | Blend external probabilities into the model |
 | `--require-external` | Keep only markets that matched an external signal |
 | `--live` | Fetch open markets from the public Polymarket API |
@@ -236,7 +258,7 @@ npm run dev
 python3 run_selector.py --live --limit 1000 --output data/live_selection_output.json --pretty
 ```
 
-This fetches live open markets from the configured public Polymarket endpoints and writes recommendations to `data/live_selection_output.json`. It needs network access.
+This fetches live open markets from the configured public Polymarket endpoints and writes recommendations to `data/live_selection_output.json`. It needs network access. Markets whose end date has already passed are skipped, even when the API still lists them as open.
 
 Note: live fetch uses paginated `/markets` pulls and also supplements cricket with Polymarket's cricket tag feed, so IPL and other cricket markets are not missed due to broad-feed ordering.
 
@@ -286,15 +308,15 @@ One real pick from `data/selection_output.json`:
       "question": "Will Knicks win Game 1 vs 76ers playoff series?",
       "market_url": null,
       "side": "YES",
-      "score": 0.7566,
+      "score": 0.7482,
       "confidence": 0.9172,
-      "p_model_yes": 0.5822,
+      "p_model_yes": 0.5622,
       "p_market_yes": 0.48,
       "p_external_yes": null,
       "external_confidence": 0.0,
       "external_sources": [],
-      "selected_edge": 0.1022,
-      "expected_value": 0.0922,
+      "selected_edge": 0.0822,
+      "expected_value": 0.0722,
       "liquidity_score": 0.9787,
       "spread_bps": 200.0,
       "hours_to_resolution": null,
@@ -307,9 +329,9 @@ One real pick from `data/selection_output.json`:
         "good-liquidity",
         "positive-ev"
       ],
-      "kelly_fraction": 0.1809,
-      "recommended_stake_pct": 0.0452,
-      "recommended_stake_usd": 452.13,
+      "kelly_fraction": 0.1416,
+      "recommended_stake_pct": 0.0354,
+      "recommended_stake_usd": 354.09,
       "strategy_type": "directional",
       "p_calibrated": 0.464,
       "edge_drivers": {
@@ -318,7 +340,6 @@ One real pick from `data/selection_output.json`:
         "order_imbalance": 0.0036,
         "volume_acceleration": 0.0431,
         "volatility": -0.0016,
-        "time_to_resolution": 0.02,
         "category_rule": 0.025
       }
     }
@@ -340,9 +361,15 @@ No test can reach the network: an autouse fixture in `tests/conftest.py` makes s
 ## Known limits
 
 - The heuristic weights and the favorite-longshot calibration curve are hand-set. Neither is fitted to resolved markets.
-- A market with no end date gets a neutral time term, which adds 2 points toward YES. You can see it as `time to resolution +2.0` in the report above.
-- The coverage fill pass can add picks that failed the edge rules so that each category has 5. The report and the `coverage-fill` tag mark them.
-- A live run keeps any market the API reports as open, even when its end date has passed. Check `hours_to_resolution` before trusting a live pick.
+- The model still leans YES. Volume pickup and nearness to a known end date are not directional facts, but both carry a positive weight, so they can only move the model toward YES. On the sample, 24 of 25 picks are YES, and volume pickup is the largest driver of most of them.
+- The category keyword rules are fixed pushes of 1 to 2.5 points from one word in the question, for example "poll", "derby" or "playoff". The sizes and directions are hand-set. A whole-word match still cannot read meaning: "out" matches "ruled out" and also "sold out".
+- Missing inputs are stored as zero. Missing 24 hour volume next to a known 7 day volume reads as a collapse in volume (up to 7 points toward NO). Depth on one side only reads as a fully one-sided book (9 points toward that side). A market with no price at all is scored at 50%.
+- When the model has no view, the edge is zero and both sides have the same expected value. The pick is then labelled YES, unless float rounding breaks the tie. Such a pick can only enter through the coverage fill pass.
+- `p_calibrated` is emitted for inspection. It is not used in the model probability, edge, expected value, ranking score or stake. Its only effect is a label: a market priced under 10% whose calibrated value is under 3% gets `strategy_type: premium_sell` and a `premium-sell` tag.
+- A market with no end date must clear the strictest edge floor (3.5 points), the same as a market more than 45 days out. This is cautious, not directional.
+- The coverage fill pass can add picks that failed the edge rules so that each category has 5. The report and the `coverage-fill` tag mark them. A coverage fill can have a negative expected value.
+- The end date check trusts the listed end date. A market that still trades after that date, for example a game in play or a delayed event, is skipped.
+- `data/live_selection_output.json` is an old live capture from before the end date check. Do not read it as current output.
 - Sample data covers 30 illustrative markets. It shows that the pipeline runs. It does not show that the model is right.
 
 ## Notes for Next Step (Strategy Planner)
