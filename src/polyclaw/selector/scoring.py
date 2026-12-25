@@ -289,9 +289,10 @@ class MarketScorer:
             return (0.020 if poll_like else 0.0) - (0.020 if legal_headline_like else 0.0)
 
         if market.category == "Elections":
-            swing_state_like = has_any_term(q, ("pennsylvania", "michigan", "wisconsin", "arizona", "georgia"))
+            # A state name says where a question is about, not which outcome
+            # wins, so no place name moves the model in either direction.
             turnout_like = has_any_term(q, ("turnout", "mail-in", "early voting"))
-            return (0.025 if swing_state_like else 0.0) + (0.010 if turnout_like else 0.0)
+            return 0.010 if turnout_like else 0.0
 
         return 0.0
 

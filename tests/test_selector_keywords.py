@@ -152,3 +152,32 @@ class TestOtherKeywordLists:
         assert score(signal(match_terms=("porto",)), market("Will Porto win the final?", "Soccer")) == pytest.approx(0.4)
         assert score(signal(market_ref="europa-league"), market("x", "Soccer", slug="neuropa-leagues")) == 0.0
         assert score(signal(market_ref="europa-league"), market("x", "Soccer", slug="uefa-europa-league-winner")) == pytest.approx(1.0)
+
+
+class TestPlaceNamesCarryNoDirection:
+    """A state name says where a question is about, not which outcome wins."""
+
+    STATES = ("Pennsylvania", "Michigan", "Wisconsin", "Arizona", "Georgia")
+
+    @pytest.mark.parametrize("state", STATES)
+    def test_state_name_adds_nothing_to_the_category_rule(self, state: str) -> None:
+        assert category_rule(f"Will Democrats win {state} in 2028?", "Elections") == 0.0
+        assert category_rule(f"Will Republicans win {state} in 2028?", "Elections") == 0.0
+
+    @pytest.mark.parametrize("state", STATES)
+    def test_state_name_does_not_move_the_model(self, state: str) -> None:
+        scorer = MarketScorer(FrameworkConfig())
+        named = scorer.score(market(f"Will Democrats win {state} in 2028?", "Elections"))
+        unnamed = scorer.score(market("Will Democrats win the state in 2028?", "Elections"))
+        assert named.p_model_yes == unnamed.p_model_yes
+        assert named.selected_side == unnamed.selected_side
+        assert "category_rule" not in named.edge_drivers
+
+    def test_opposite_questions_about_one_state_get_the_same_push(self) -> None:
+        scorer = MarketScorer(FrameworkConfig())
+        dem = scorer.score(market("Will Democrats win Arizona in 2028?", "Elections"))
+        rep = scorer.score(market("Will Republicans win Arizona in 2028?", "Elections"))
+        assert dem.edge_yes == rep.edge_yes == 0.0
+
+    def test_turnout_rule_is_unchanged(self) -> None:
+        assert category_rule("Will Georgia report over 35% early voting share?", "Elections") == pytest.approx(0.010)
