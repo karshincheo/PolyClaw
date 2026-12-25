@@ -161,7 +161,7 @@ class TestEdgeDrivers:
         results = pipeline.run_from_file(SAMPLE)
         report = format_report(results, source="sample", counts=pipeline.last_run_counts)
         assert report == format_report(results, source="sample", counts=pipeline.last_run_counts)
-        assert "Markets: 30 read, 30 eligible, 25 selected" in report
+        assert "Markets: 30 read, 0 past end date, 30 eligible, 25 selected" in report
         assert "Network calls: none" in report
         assert "has not been" in report and "validated against resolved markets" in report
         assert "coverage fill" in report

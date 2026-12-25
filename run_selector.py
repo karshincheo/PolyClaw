@@ -73,7 +73,10 @@ def build_parser() -> argparse.ArgumentParser:
         type=parse_as_of,
         default=None,
         metavar="ISO_TIME",
-        help="Pin the clock (for example 2026-04-13T00:00:00Z) so a run is reproducible. Default: now.",
+        help=(
+            "Pin the clock (for example 2026-04-13T00:00:00Z) so a run is reproducible. "
+            "Markets that ended at or before this time are skipped. Default: now."
+        ),
     )
     display = parser.add_mutually_exclusive_group()
     display.add_argument(
@@ -126,6 +129,9 @@ def main(argv: list[str] | None = None) -> int:
         total = sum(len(v) for v in results.values())
         per_cat = ", ".join(f"{cat}: {len(picks)}" for cat, picks in results.items())
         print(f"Selected {total} picks ({per_cat}) -> {args.output}")
+        expired = pipeline.last_run_counts.get("expired", 0)
+        if expired:
+            print(f"Skipped {expired} markets whose end date has passed.")
     return 0
 
 

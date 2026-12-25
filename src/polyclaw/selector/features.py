@@ -128,6 +128,15 @@ def _price_volatility(history: list[float]) -> float:
     return clamp(math.sqrt(var), 0.0, 1.0)
 
 
+def is_past_end(end_time: datetime | None, as_of: datetime | None = None) -> bool:
+    """True when ``end_time`` is known and is not after the evaluation time.
+
+    A missing end date is never treated as passed. Unknown is not expired.
+    """
+    hours = hours_until(end_time, as_of)
+    return hours is not None and hours <= 0
+
+
 def _time_decay(end_time: datetime | None, as_of: datetime | None = None) -> float:
     """Nearness to resolution, from 0 (far away, passed or unknown) to 1 (imminent).
 

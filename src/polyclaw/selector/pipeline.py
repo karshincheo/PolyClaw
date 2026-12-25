@@ -8,7 +8,7 @@ from typing import Any
 
 from .config import CATEGORIES, FrameworkConfig
 from .external_signals import ExternalSignalEngine
-from .features import hours_until
+from .features import hours_until, is_past_end
 from .models import RawMarket, ScoredMarket
 from .polymarket_client import NETWORK_ERRORS, PolymarketPublicClient
 from .scoring import MarketScorer
@@ -34,8 +34,12 @@ class SelectionPipeline:
     Event slug lookup is optional decoration. If it fails, the picks are still
     returned, a warning is logged and the message is kept in ``self.warnings``.
 
-    ``as_of`` pins the clock used for time-to-resolution and signal recency.
-    Leave it unset to use the current time.
+    ``as_of`` pins the clock used for time-to-resolution, signal recency and
+    the end date check. Leave it unset to use the current time.
+
+    A market whose end date is at or before the clock is dropped before
+    scoring, whatever the API's open and active flags say. The number dropped
+    is in ``last_run_counts["expired"]``. A market with no end date is kept.
     """
 
     def __init__(
@@ -90,11 +94,14 @@ class SelectionPipeline:
         enrich_event_slugs: bool | None = None,
     ) -> dict[str, list[ScoredMarket]]:
         normalized = self.client.normalize_markets(raw_markets)
-        filtered = [
+        tradable = [
             m
             for m in normalized
             if m.category in CATEGORIES and self._is_public_tradable_market(m.metadata)
         ]
+        # The API can keep reporting a market as open long after its end date.
+        # Judge the end date against the run clock and drop those markets.
+        filtered = [m for m in tradable if not is_past_end(m.end_time, self.as_of)]
         scored = [self.scorer.score(m) for m in filtered]
         if self.require_external_signal:
             scored = [s for s in scored if s.external_probability_yes is not None]
@@ -104,6 +111,7 @@ class SelectionPipeline:
 
         self.last_run_counts = {
             "input": len(raw_markets),
+            "expired": len(tradable) - len(filtered),
             "eligible": len(filtered),
             "selected": sum(len(picks) for picks in selected.values()),
         }
